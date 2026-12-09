@@ -1,0 +1,32 @@
+# Generated binaries and release packages
+*.exe
+*.zip
+*.msi
+*.msix
+*.SHA256.txt
+manifest.json
+release/
+
+# Test fixtures and downloaded payloads
+tests/fixtures/
+cache/
+
+# Credentials and local application state
+.env
+.auth.json
+auth.json
+.credentials.yaml
+.codex/
+.cc-switch/
+.dsh/
+profiles.yaml
+clash-verge.yaml
+
+# Logs, backups, and editor files
+logs/
+backups/
+*.log
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
