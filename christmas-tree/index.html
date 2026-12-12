@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="theme-color" content="#010507">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta property="og:title" content="Christmas Wishes · 圣诞树">
+  <meta property="og:description" content="一棵由星光组成的圣诞树，打开即可播放。">
+  <title>Christmas Wishes · 圣诞树</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23010507'/%3E%3Cpath d='M32 5v54M5 32h54M13 13l38 38M13 51l38-38' stroke='%23dff7ff' stroke-width='2'/%3E%3Ccircle cx='32' cy='32' r='6' fill='white'/%3E%3C/svg%3E">
+  <style>
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #010507; }
+    body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: default; }
+    #loading {
+      position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none;
+      color: #b8ccd3; background: #010507; font: 15px/1.5 system-ui, sans-serif;
+      letter-spacing: .12em; transition: opacity .4s ease;
+    }
+    #loading.ready { opacity: 0; }
+  </style>
+</head>
+<body>
+  <canvas id="scene" role="img" aria-label="银白色粒子圣诞树动画，轻触可重新播放"></canvas>
+  <div id="loading">正在点亮圣诞树…</div>
+  <noscript><div style="color:white;padding:30px">请开启 JavaScript 后查看圣诞树动画。</div></noscript>
+
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const loading = document.getElementById('loading');
+  const TAU = Math.PI * 2;
+  const TREE_H = 4.85;
+  const TREE_R = 1.72;
+  const SPIRAL_N = 780;
+  const SPIRAL_TURNS = 6.4;
+  const COARSE = matchMedia('(pointer: coarse)').matches;
+  const TREE_N = COARSE || innerWidth < 700 ? 6200 : 12500;
+  const SNOW_N = COARSE || innerWidth < 700 ? 260 : 450;
+  const GROUND_N = 650;
+  const ORNAMENT_N = 36;
+
+  let W = 0, H = 0, DPR = 1, scale = 100, unit = 1, cx = 0, baseline = 0, portrait = false;
+  let background, core, glow, coreCtx, glowCtx, coreImage, glowImage;
+  let snowSprites = {};
+  let startTime = performance.now();
+  let firstFrame = true;
+
+  const clamp01 = v => Math.max(0, Math.min(1, v));
+  const smooth = v => { v = clamp01(v); return v * v * (3 - 2 * v); };
+  const easeOut = v => { v = clamp01(v); return 1 - Math.pow(1 - v, 3); };
+
+  function mulberry32(seed) {
+    return function() {
+      let t = seed += 0x6D2B79F5;
+      t = Math.imul(t ^ t >>> 15, t | 1);
+      t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  const rand = mulberry32(20261225);
+  const tree = {
+    h: new Float32Array(TREE_N), theta: new Float32Array(TREE_N),
+    radial: new Float32Array(TREE_N), phase: new Float32Array(TREE_N),
+    twinkle: new Float32Array(TREE_N), bright: new Float32Array(TREE_N),
+    large: new Uint8Array(TREE_N)
+  };
+  const rise = {
+    h: new Float32Array(220), theta: new Float32Array(220),
+    radial: new Float32Array(220), speed: new Float32Array(220),
+    phase: new Float32Array(220)
+  };
+  const ground = {
+    angle: new Float32Array(GROUND_N), radius: new Float32Array(GROUND_N),
+    y: new Float32Array(GROUND_N), phase: new Float32Array(GROUND_N),
+    bright: new Float32Array(GROUND_N)
+  };
+  const snow = {
+    x: new Float32Array(SNOW_N), y: new Float32Array(SNOW_N),
+    depth: new Float32Array(SNOW_N), speed: new Float32Array(SNOW_N),
+    phase: new Float32Array(SNOW_N), size: new Uint8Array(SNOW_N)
+  };
+  const ornaments = {
+    h: new Float32Array(ORNAMENT_N), theta: new Float32Array(ORNAMENT_N),
+    phase: new Float32Array(ORNAMENT_N), color: new Array(ORNAMENT_N)
+  };
+  const spiral = {
+    x: new Float32Array(SPIRAL_N), y: new Float32Array(SPIRAL_N),
+    z: new Float32Array(SPIRAL_N), u: new Float32Array(SPIRAL_N)
+  };
+
+  function buildData() {
+    for (let i = 0; i < TREE_N; i++) {
+      let h = rand();
+      if (i < TREE_N * .36) {
+        const tier = Math.floor(rand() * 18);
+        h = Math.max(.015, Math.min(.97, .055 + tier / 18.5 + (rand() + rand() - 1) * .025));
+      }
+      tree.h[i] = h;
+      tree.theta[i] = rand() * TAU;
+      tree.radial[i] = rand() < .74 ? .72 + rand() * .30 : Math.sqrt(rand());
+      tree.phase[i] = rand() * TAU;
+      tree.twinkle[i] = .65 + rand() * 2.15;
+      tree.bright[i] = .32 + rand() * .68;
+      tree.large[i] = rand() < .045 ? 1 : 0;
+    }
+    for (let i = 0; i < 220; i++) {
+      rise.h[i] = rand(); rise.theta[i] = rand() * TAU;
+      rise.radial[i] = .35 + rand() * .68;
+      rise.speed[i] = .018 + rand() * .034;
+      rise.phase[i] = rand() * TAU;
+    }
+    for (let i = 0; i < GROUND_N; i++) {
+      ground.angle[i] = rand() * TAU;
+      ground.radius[i] = Math.max(.25, Math.min(3.5, 1.8 + (rand() + rand() + rand() - 1.5) * 1.0));
+      ground.y[i] = (rand() + rand() - 1) * .06;
+      ground.phase[i] = rand() * TAU;
+      ground.bright[i] = .12 + rand() * .56;
+    }
+    for (let i = 0; i < SNOW_N; i++) {
+      snow.x[i] = rand(); snow.y[i] = rand(); snow.depth[i] = rand();
+      snow.speed[i] = .012 + rand() * .035; snow.phase[i] = rand() * TAU;
+      snow.size[i] = rand() < .60 ? 1 : rand() < .80 ? 2 : 3;
+    }
+    const colors = [[238,191,112], [225,119,133], [142,211,220], [238,225,183]];
+    for (let i = 0; i < ORNAMENT_N; i++) {
+      ornaments.h[i] = .10 + rand() * .73;
+      ornaments.theta[i] = rand() * TAU;
+      ornaments.phase[i] = rand() * TAU;
+      ornaments.color[i] = colors[Math.floor(rand() * colors.length)];
+    }
+    for (let i = 0; i < SPIRAL_N; i++) spiral.u[i] = i / (SPIRAL_N - 1);
+  }
+
+  function makeCanvas(w, h) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h; return c;
+  }
+
+  function resize() {
+    W = Math.max(280, innerWidth); H = Math.max(360, innerHeight);
+    portrait = H > W * 1.12;
+    DPR = Math.min(devicePixelRatio || 1, COARSE ? 1.6 : 2);
+    canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.imageSmoothingEnabled = true;
+    scale = portrait ? Math.min(H * .128, W / (TREE_R * 2.50))
+                     : Math.min(H * .135, W / (TREE_R * 2.55));
+    unit = scale / 100;
+    cx = W * (portrait ? .50 : .515);
+    baseline = H * (portrait ? .82 : .825);
+
+    background = makeCanvas(W, H);
+    core = makeCanvas(W, H); glow = makeCanvas(Math.max(1, Math.ceil(W / 4)), Math.max(1, Math.ceil(H / 4)));
+    coreCtx = core.getContext('2d'); glowCtx = glow.getContext('2d');
+    coreImage = coreCtx.createImageData(W, H);
+    glowImage = glowCtx.createImageData(glow.width, glow.height);
+    makeBackground(); makeSnowSprites();
+  }
+
+  function makeBackground() {
+    const b = background.getContext('2d');
+    const vertical = b.createLinearGradient(0, 0, 0, H);
+    vertical.addColorStop(0, '#010305'); vertical.addColorStop(1, '#030a0d');
+    b.fillStyle = vertical; b.fillRect(0, 0, W, H);
+    let halo = b.createRadialGradient(cx, H * .54, 0, cx, H * .54, Math.max(W * .33, H * .44));
+    halo.addColorStop(0, 'rgba(13,31,36,.36)'); halo.addColorStop(.5, 'rgba(6,18,23,.17)');
+    halo.addColorStop(1, 'rgba(0,0,0,0)');
+    b.fillStyle = halo; b.fillRect(0, 0, W, H);
+    halo = b.createRadialGradient(cx, baseline, 0, cx, baseline, W * .30);
+    halo.addColorStop(0, 'rgba(13,31,38,.22)'); halo.addColorStop(1, 'rgba(0,0,0,0)');
+    b.fillStyle = halo; b.fillRect(0, 0, W, H);
+
+    const rng = mulberry32(20261226);
+    for (let i = 0; i < (COARSE ? 760 : 1450); i++) {
+      const x = rng() * W, y = rng() * H, depth = rng();
+      const a = .10 + depth * .30;
+      b.fillStyle = `rgba(${Math.round(90 + depth * 50)},${Math.round(135 + depth * 55)},${Math.round(150 + depth * 60)},${a})`;
+      const r = rng() < .975 ? .45 + depth * .55 : 1.2 + depth;
+      b.beginPath(); b.arc(x, y, r, 0, TAU); b.fill();
+    }
+    const vignette = b.createRadialGradient(W / 2, H / 2, Math.min(W, H) * .2, W / 2, H / 2, Math.max(W, H) * .72);
+    vignette.addColorStop(0, 'rgba(0,0,0,0)'); vignette.addColorStop(1, 'rgba(0,0,0,.38)');
+    b.fillStyle = vignette; b.fillRect(0, 0, W, H);
+  }
+
+  function makeSnowSprites() {
+    snowSprites = {};
+    [1, 2, 3, 6, 10].forEach(base => {
+      const r = Math.max(.7, base * unit), size = Math.ceil(r * 6 + 4);
+      const c = makeCanvas(size, size), g = c.getContext('2d');
+      const gradient = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+      if (base <= 3) {
+        gradient.addColorStop(0, 'rgba(225,242,246,.88)');
+        gradient.addColorStop(.22, 'rgba(179,211,221,.62)');
+        gradient.addColorStop(1, 'rgba(100,150,165,0)');
+      } else {
+        gradient.addColorStop(0, 'rgba(205,229,236,.58)');
+        gradient.addColorStop(.22, 'rgba(155,194,205,.22)');
+        gradient.addColorStop(1, 'rgba(100,150,165,0)');
+      }
+      g.fillStyle = gradient; g.fillRect(0, 0, size, size); snowSprites[base] = c;
+    });
+  }
+
+  function project(x, y, z) {
+    const perspective = 1 + z * .055;
+    return [cx + x * scale * perspective, baseline - y * scale + z * scale * .205];
+  }
+
+  function computeSpiral(t) {
+    for (let i = 0; i < SPIRAL_N; i++) {
+      const u = spiral.u[i], h = .025 + u * .955;
+      const r = TREE_R * Math.pow(1 - h, .84) * 1.045;
+      const theta = u * SPIRAL_TURNS * TAU + t * .16 + .5;
+      const p = project(Math.cos(theta) * r, h * TREE_H, Math.sin(theta) * r);
+      spiral.x[i] = p[0]; spiral.y[i] = p[1]; spiral.z[i] = Math.sin(theta) * r;
+    }
+  }
+
+  function strokePath(count, predicate, color, width, blur = 0) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.shadowBlur = blur; ctx.shadowColor = color;
+    let drawing = false;
+    for (let i = 0; i < count; i++) {
+      const enabled = predicate(i);
+      if (enabled && !drawing) { ctx.beginPath(); ctx.moveTo(spiral.x[i], spiral.y[i]); drawing = true; }
+      else if (enabled) ctx.lineTo(spiral.x[i], spiral.y[i]);
+      if (drawing && (!enabled || i === count - 1 || !predicate(i + 1))) { ctx.stroke(); drawing = false; }
+    }
+    ctx.shadowBlur = 0;
+  }
+
+  function drawSpiralBack(t, count) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    strokePath(count, () => true, 'rgba(9,25,32,.30)', Math.max(3, 6 * unit));
+    strokePath(count, () => true, 'rgba(72,101,113,.36)', Math.max(.65, unit));
+    ctx.restore();
+  }
+
+  function drawSpiralFront(t, count, amount) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const front = i => spiral.z[i] > .03;
+    strokePath(count, front, 'rgba(44,77,89,.20)', Math.max(3, 7 * unit), 5 * unit);
+    strokePath(count, front, 'rgba(108,143,155,.58)', Math.max(1, 2 * unit));
+    strokePath(count, front, 'rgba(208,224,230,.84)', Math.max(.65, unit));
+    if (amount > .995) {
+      [0, .36, .71].forEach(offset => {
+        const center = (t * .075 + offset) % 1;
+        const pulse = i => front(i) && Math.abs(spiral.u[i] - center) < .033;
+        strokePath(count, pulse, 'rgba(154,183,194,.74)', Math.max(1, 2 * unit), 3 * unit);
+        strokePath(count, pulse, 'rgba(242,250,252,.95)', Math.max(.65, unit));
+      });
+    }
+    ctx.restore();
+  }
+
+  function drawTree(t, fade) {
+    if (fade <= .001) return;
+    const data = coreImage.data, glowData = glowImage.data;
+    data.fill(0); glowData.fill(0);
+    const gw = glow.width, gh = glow.height;
+
+    for (let i = 0; i < GROUND_N; i++) {
+      const angle = ground.angle[i] + t * .035;
+      const x = Math.cos(angle) * ground.radius[i], z = Math.sin(angle) * ground.radius[i] * .56;
+      const p = project(x, ground.y[i] - .04, z);
+      const px = Math.round(p[0]), py = Math.round(p[1]);
+      if (px < 0 || px >= W || py < 0 || py >= H) continue;
+      const pulse = (.56 + .44 * Math.pow(Math.sin(t * .8 + ground.phase[i]), 2)) * fade;
+      const v = ground.bright[i] * pulse;
+      const index = (py * W + px) * 4;
+      data[index] = v * 66; data[index + 1] = v * 104; data[index + 2] = v * 124; data[index + 3] = 160;
+    }
+
+    function addPoint(x, y, z, bright, twinkle, large) {
+      const p = project(x, y, z), px = Math.round(p[0]), py = Math.round(p[1]);
+      if (px < 1 || px >= W - 1 || py < 1 || py >= H - 1) return;
+      const depth = Math.max(.18, Math.min(1, .52 + z / (TREE_R * 2.2)));
+      const intensity = Math.min(1, depth * twinkle * bright * fade);
+      const r = intensity * 190, g = intensity * 212, b = intensity * 224;
+      let index = (py * W + px) * 4;
+      data[index] = r; data[index + 1] = g; data[index + 2] = b; data[index + 3] = 255;
+      if (large) {
+        index = (py * W + px + 1) * 4;
+        data[index] = r * .68; data[index + 1] = g * .68; data[index + 2] = b * .68; data[index + 3] = 220;
+      }
+      const gx = Math.min(gw - 1, px >> 2), gy = Math.min(gh - 1, py >> 2);
+      index = (gy * gw + gx) * 4;
+      glowData[index] = Math.max(glowData[index], r * .38);
+      glowData[index + 1] = Math.max(glowData[index + 1], g * .38);
+      glowData[index + 2] = Math.max(glowData[index + 2], b * .38);
+      glowData[index + 3] = 190;
+    }
+
+    for (let i = 0; i < TREE_N; i++) {
+      const h = Math.max(0, Math.min(1, tree.h[i] + .0035 * Math.sin(t * .72 + tree.phase[i])));
+      const cone = TREE_R * Math.pow(1 - h, .84);
+      const tiers = .93 + .075 * Math.cos(h * Math.PI * 35 + Math.sin(tree.theta[i] * 3));
+      const radius = cone * tree.radial[i] * tiers;
+      const theta = tree.theta[i] + t * .22 + .025 * Math.sin(t + h * 14);
+      const y = h * TREE_H + .011 * Math.sin(t * 1.1 + tree.phase[i]);
+      const twinkle = .64 + .36 * Math.pow(Math.sin(t * tree.twinkle[i] + tree.phase[i]), 2);
+      addPoint(Math.cos(theta) * radius, y, Math.sin(theta) * radius, tree.bright[i], twinkle, tree.large[i]);
+    }
+    for (let i = 0; i < 220; i++) {
+      const h = (rise.h[i] + t * rise.speed[i]) % 1;
+      const r = TREE_R * Math.pow(1 - h, .84) * rise.radial[i], theta = rise.theta[i] + t * .26;
+      const twinkle = .65 + .35 * Math.pow(Math.sin(t * 2 + rise.phase[i]), 2);
+      addPoint(Math.cos(theta) * r, h * TREE_H, Math.sin(theta) * r, .90, twinkle, false);
+    }
+    coreCtx.putImageData(coreImage, 0, 0); glowCtx.putImageData(glowImage, 0, 0);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    ctx.imageSmoothingEnabled = true; ctx.drawImage(glow, 0, 0, W, H); ctx.drawImage(core, 0, 0);
+    ctx.restore();
+  }
+
+  function drawGroundRing(fade) {
+    if (fade <= .001) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = `rgba(49,79,90,${.17 * fade})`; ctx.lineWidth = Math.max(.7, unit);
+    ctx.beginPath(); ctx.ellipse(cx, baseline + scale * .10, TREE_R * 1.225 * scale,
+      TREE_R * .36 * scale, 0, 0, TAU); ctx.stroke(); ctx.restore();
+  }
+
+  function drawOrnaments(t, fade) {
+    if (fade <= .001) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < ORNAMENT_N; i++) {
+      const h = ornaments.h[i], r = TREE_R * Math.pow(1 - h, .84) * .94;
+      const theta = ornaments.theta[i] + t * .22;
+      const p = project(Math.cos(theta) * r, h * TREE_H, Math.sin(theta) * r);
+      const pulse = (.34 + .66 * Math.pow(Math.sin(t * 1.35 + ornaments.phase[i]), 2)) * fade;
+      const c = ornaments.color[i], radius = Math.max(1, (1.3 + pulse) * unit);
+      ctx.shadowBlur = 7 * unit; ctx.shadowColor = `rgba(${c[0]},${c[1]},${c[2]},${pulse * .55})`;
+      ctx.fillStyle = `rgba(${c[0]},${c[1]},${c[2]},${pulse * .68})`;
+      ctx.beginPath(); ctx.arc(p[0], p[1], radius, 0, TAU); ctx.fill();
+    }
+    ctx.shadowBlur = 0; ctx.restore();
+  }
+
+  function drawStar(t, fade) {
+    if (fade <= .001) return;
+    const pulse = (.83 + .17 * Math.sin(t * 2.2)) * fade;
+    const x = cx, y = baseline - TREE_H * scale - 4 * unit, radius = 31 * unit * pulse;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, 78 * unit);
+    halo.addColorStop(0, `rgba(181,220,230,${.32 * pulse})`);
+    halo.addColorStop(.18, `rgba(104,157,173,${.16 * pulse})`);
+    halo.addColorStop(1, 'rgba(30,75,90,0)');
+    ctx.fillStyle = halo; ctx.fillRect(x - 80 * unit, y - 80 * unit, 160 * unit, 160 * unit);
+    for (let i = 0; i < 8; i++) {
+      const angle = i * Math.PI / 4 + Math.sin(t * .4) * .025;
+      const length = radius * (i % 2 === 0 ? 1.45 : .85);
+      const dx = Math.cos(angle) * length, dy = Math.sin(angle) * length;
+      ctx.strokeStyle = i % 2 === 0 ? `rgba(225,244,248,${.86 * pulse})` : `rgba(149,190,201,${.70 * pulse})`;
+      ctx.lineWidth = Math.max(.65, unit); ctx.beginPath();
+      ctx.moveTo(x - dx * .25, y - dy * .25); ctx.lineTo(x + dx, y + dy); ctx.stroke();
+    }
+    ctx.shadowBlur = 12 * unit; ctx.shadowColor = '#d9f5ff';
+    ctx.fillStyle = `rgba(245,255,255,${pulse})`; ctx.beginPath();
+    ctx.arc(x, y, Math.max(1.6, 3.2 * unit * pulse), 0, TAU); ctx.fill();
+    ctx.shadowBlur = 0; ctx.restore();
+  }
+
+  function cometPosition(t) {
+    if (t < 1.05) {
+      const p = easeOut(t / 1.05);
+      const sx = -W * .04, sy = H * .20, qx = W * .25, qy = H * .02;
+      const ex = spiral.x[0], ey = spiral.y[0];
+      return [(1 - p) ** 2 * sx + 2 * (1 - p) * p * qx + p * p * ex,
+              (1 - p) ** 2 * sy + 2 * (1 - p) * p * qy + p * p * ey];
+    }
+    const p = smooth((t - 1.05) / 3.65);
+    const i = Math.min(SPIRAL_N - 1, Math.round(p * (SPIRAL_N - 1)));
+    return [spiral.x[i], spiral.y[i]];
+  }
+
+  function drawComet(t) {
+    if (t >= 4.85) return;
+    ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round';
+    const trail = [];
+    for (let i = 0; i < 30; i++) trail.push(cometPosition(Math.max(0, t - i * .018)));
+    for (let i = trail.length - 1; i > 0; i--) {
+      const strength = 1 - i / trail.length;
+      ctx.strokeStyle = `rgba(145,205,221,${.12 + strength * .72})`;
+      ctx.lineWidth = Math.max(.6, (1 + strength * 2.5) * unit);
+      ctx.beginPath(); ctx.moveTo(trail[i][0], trail[i][1]); ctx.lineTo(trail[i - 1][0], trail[i - 1][1]); ctx.stroke();
+    }
+    const p = cometPosition(t);
+    const halo = ctx.createRadialGradient(p[0], p[1], 0, p[0], p[1], 16 * unit);
+    halo.addColorStop(0, 'rgba(245,255,255,1)'); halo.addColorStop(.18, 'rgba(167,224,238,.82)');
+    halo.addColorStop(1, 'rgba(52,137,161,0)');
+    ctx.fillStyle = halo; ctx.beginPath(); ctx.arc(p[0], p[1], 16 * unit, 0, TAU); ctx.fill(); ctx.restore();
+  }
+
+  function drawSnow(t, foreground) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < SNOW_N; i++) {
+      const depth = snow.depth[i]; if ((depth >= .72) !== foreground) continue;
+      const y = (snow.y[i] + t * snow.speed[i] * (.35 + depth)) % 1.12 - .06;
+      const x = (snow.x[i] + .013 * Math.sin(t * (.3 + depth * .4) + snow.phase[i])
+        + .004 * Math.sin(t * .12 + snow.phase[i] * 2)) % 1.03;
+      let size = snow.size[i];
+      if (depth < .25) size = 1; else if (depth > .90 && i % 7 === 0) size = i % 14 ? 6 : 10;
+      const sprite = snowSprites[size];
+      ctx.globalAlpha = (.24 + depth * .54) * (foreground ? .86 : .65);
+      ctx.drawImage(sprite, x * W - sprite.width / 2, y * H - sprite.height / 2);
+    }
+    ctx.globalAlpha = 1; ctx.restore();
+  }
+
+  function drawText(t) {
+    const titleAlpha = smooth((t - 3.4) / 1.5);
+    if (titleAlpha > 0) {
+      const size = portrait ? Math.min(42 * unit, W / 11) : 50 * unit;
+      const x = portrait ? W * .5 : W * .065, y = H * (portrait ? .095 : .105);
+      ctx.save(); ctx.textAlign = portrait ? 'center' : 'left'; ctx.textBaseline = 'top';
+      ctx.fillStyle = `rgba(207,224,229,${titleAlpha * .88})`;
+      ctx.font = `${size}px "Segoe Script", "Brush Script MT", "Snell Roundhand", cursive`;
+      ctx.fillText('Christmas Wishes', x, y);
+      ctx.fillStyle = `rgba(125,153,163,${titleAlpha * .68})`;
+      ctx.font = `italic ${Math.max(12, (portrait ? 15 : 18) * unit)}px Georgia, serif`;
+      ctx.fillText('May your days be merry & bright', x, y + size * 1.25);
+      ctx.restore();
+    }
+    if (t < 8) {
+      ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillStyle = `rgba(132,157,166,${.42 * (1 - smooth((t - 5.5) / 2.5))})`;
+      ctx.font = `${Math.max(11, 13 * unit)}px system-ui, "Microsoft YaHei", sans-serif`;
+      ctx.fillText('轻触画面 · 重新播放', W / 2, H - Math.max(18, 22 * unit));
+      ctx.restore();
+    }
+  }
+
+  function render(now) {
+    const t = (now - startTime) / 1000;
+    ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
+    ctx.drawImage(background, 0, 0, W, H);
+    computeSpiral(t);
+    const amount = smooth((t - 1.05) / 3.65);
+    const count = Math.max(2, Math.round(2 + amount * (SPIRAL_N - 2)));
+    const treeFade = smooth((t - 1.75) / 3.05);
+    drawSnow(t, false); drawGroundRing(treeFade); drawSpiralBack(t, count);
+    drawTree(t, treeFade); drawSpiralFront(t, count, amount);
+    drawOrnaments(t, smooth((t - 4.2) / 2)); drawStar(t, smooth((t - 3.65) / 1.1));
+    drawComet(t); drawSnow(t, true); drawText(t);
+    if (firstFrame) { firstFrame = false; loading.classList.add('ready'); }
+    requestAnimationFrame(render);
+  }
+
+  let resizeTimer = 0;
+  addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(resize, 100); });
+  canvas.addEventListener('pointerdown', () => { startTime = performance.now(); }, { passive: true });
+  document.addEventListener('touchmove', event => event.preventDefault(), { passive: false });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) startTime = performance.now() - 5200;
+  });
+
+  buildData(); resize(); computeSpiral(0); requestAnimationFrame(render);
+})();
+</script>
+</body>
+</html>
